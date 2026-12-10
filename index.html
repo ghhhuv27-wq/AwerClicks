@@ -227,7 +227,7 @@ document.getElementById('packInput').addEventListener('change', async (e) => {
       pack = await loadPack(f);
       singleAudio = null;
       info.className = 'info success';
-      info.textContent = 'ZIP ClickPack complete.';
+      info.textContent = `ZIP ClickPack complete (${pack.clicks.length} clicks, ${pack.releases.length} releases).`;
     } else {
       singleAudio = await decodeAudioFile(f);
       pack = null;
@@ -258,29 +258,57 @@ async function loadPack(file) {
     if (entry.dir) return;
     if (/(^|\/)pack\.json$/i.test(path)) jsonEntry = entry;
   });
-  if (!jsonEntry) throw new Error('no pack.json in zip');
-  const meta = JSON.parse(await jsonEntry.async('text'));
-  const filesByName = {}, allNames = [];
+  
+  let meta = {};
+  if (jsonEntry) {
+    try { meta = JSON.parse(await jsonEntry.async('text')); } catch(e) {}
+  }
+
+  const clickEntries = [];
+  const releaseEntries = [];
+
   zip.forEach((path, entry) => {
     if (entry.dir || path.endsWith('pack.json')) return;
-    if (/(^|\/)releases?\//i.test(path) || /release/i.test(path)) return;
     if (!/\.(wav|mp3|ogg|flac)$/i.test(path)) return;
-    const noExt = path.split('/').pop().replace(/\.[^.]+$/, '');
-    filesByName[noExt.toLowerCase()] = entry; allNames.push(noExt);
+
+    // Проверяем, в какой папке лежит файл
+    if (/\/releases?\//i.test(path) || /_release_/i.test(path)) {
+      releaseEntries.push(entry);
+    } else if (/\/clicks?\//i.test(path) || /_click_/i.test(path)) {
+      clickEntries.push(entry);
+    } else {
+      // Если файлы лежат в корне без папок
+      if (/release/i.test(path)) releaseEntries.push(entry);
+      else clickEntries.push(entry);
+    }
   });
-  let clickNames = (meta['click-files'] || []).slice();
-  if (!clickNames.length) clickNames = allNames.filter(n => /^click/i.test(n));
-  if (!clickNames.length) clickNames = allNames;
+
   const AC = window.AudioContext || window.webkitAudioContext;
   const ctx = new AC({ sampleRate: SR });
   const decodeEntry = async (entry) => ctx.decodeAudioData(await entry.async('arraybuffer'));
+
   const clickBufs = [];
-  for (const name of clickNames) {
-    const entry = filesByName[name.toLowerCase()];
-    if (entry) { try { clickBufs.push(await decodeEntry(entry)); } catch(e) {} }
+  for (const entry of clickEntries) {
+    try { clickBufs.push(await decodeEntry(entry)); } catch(e) {}
   }
+
+  const releaseBufs = [];
+  for (const entry of releaseEntries) {
+    try { releaseBufs.push(await decodeEntry(entry)); } catch(e) {}
+  }
+
+  if (!clickBufs.length) {
+    // На случай, если вообще ничего не нашли в папке Clicks, берем всё аудио
+    for (const entry of Object.values(zip.files)) {
+        if (!entry.dir && /\.(wav|mp3|ogg|flac)$/i.test(entry.name)) {
+            try { clickBufs.push(await decodeEntry(entry)); } catch(e) {}
+        }
+    }
+  }
+  
   if (!clickBufs.length) throw new Error('no click sounds found in pack');
-  return { name: meta.name, clicks: clickBufs };
+  
+  return { name: meta.name || 'Unnamed Pack', clicks: clickBufs, releases: releaseBufs };
 }
 
 document.getElementById('macroInput').addEventListener('change', async (e) => {
@@ -346,18 +374,25 @@ async function buildWavAsync(clickList, opts, onProgress) {
     cache.set(audioBuf, src); return src;
   };
 
-  const getSample = (() => {
-    if (pack) return () => prep(pack.clicks[Math.floor(Math.random() * pack.clicks.length)]);
-    if (singleAudio) { const s = prep(singleAudio); return () => s; }
+  const getSample = (isDown) => {
+    if (pack && !isDown && pack.releases && pack.releases.length) {
+      return prep(pack.releases[Math.floor(Math.random() * pack.releases.length)]);
+    }
+    if (pack) {
+      return prep(pack.clicks[Math.floor(Math.random() * pack.clicks.length)]);
+    }
+    if (singleAudio) {
+      return prep(singleAudio);
+    }
     throw new Error('No audio source');
-  })();
+  };
 
   const CHUNK = 200;
   for (let i = 0; i < renderList.length; i++) {
     const t = renderList[i].t;
     if (t > duration) continue;
     const start = Math.floor(t * SR);
-    const smp = getSample();
+    const smp = getSample(renderList[i].down);
     for (let j = 0; j < smp.length && start + j < total; j++) {
       samples[start + j] = Math.max(-1, Math.min(1, samples[start + j] + smp[j]));
     }
@@ -481,7 +516,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             
             const packInfo = document.getElementById('packInfo');
             packInfo.className = 'info success';
-            packInfo.innerHTML = `<b>${p.name || 'Pack'}</b> applied (${pack.clicks.length} sounds).`;
+            packInfo.innerHTML = `<b>${p.name || 'Pack'}</b> applied (${pack.clicks.length} clicks, ${pack.releases.length} releases).`;
             
             updateRenderBtn();
             document.querySelector('[data-target="pane-macro"]').click();
@@ -1003,7 +1038,6 @@ document.getElementById('convBtn').addEventListener('click', () => {
     }
 
     // Release (down:false) включён по умолчанию.
-    // "Keep only down:true" убирает только отпускания, нажатия остаются.
     if (downOnly) {
       finalInputs = finalInputs.filter(i => i.down === true);
     }
@@ -1024,7 +1058,6 @@ document.getElementById('convBtn').addEventListener('click', () => {
     if (firstDownIndex > 0) finalInputs = finalInputs.slice(firstDownIndex);
     if (finalInputs.length === 0) throw new Error("No down:true clicks after filtering");
 
-    // Убираем совпадающие кадры, но сохраняем down:false на тех же кадрах
     const seenFrames = new Set();
     const uniqueClicks = [];
     let lastUsedFrame = -1;
@@ -1076,4 +1109,4 @@ document.getElementById('convBtn').addEventListener('click', () => {
 });
 </script>
 </body>
-</html>
+  </html>
