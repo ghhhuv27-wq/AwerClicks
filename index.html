@@ -155,7 +155,7 @@
 
   <div class="pane" id="pane-converter">
     <h2>Converter</h2>
-    <p>Convert YBot, TCM, GDR2, Mega Hack, Echo, TASBot, XBot, ZBot or Silicate.</p>
+    <p>Convert YBot, TCM, GDR, Silicate, Echo, TASBot, XBot, ZBot.</p>
     <input type="file" id="convInput" accept=".json,.gdr.json,.ybot,.ybf,.bin,.tcm,.gdr,.gdr2,.txt">
     <div class="info" id="convInfo">No file loaded.</div>
 
@@ -168,6 +168,16 @@
           <option value="all">All</option>
           <option value="1">P1 only</option>
           <option value="2">P2 only</option>
+        </select>
+      </label>
+      <label>
+        Output format:
+        <select id="convOutFormat">
+          <option value="gdr">GDR JSON (.gdr.json)</option>
+          <option value="echo">Echo JSON (.json)</option>
+          <option value="xdbot">xdBot JSON (.gdr.json)</option>
+          <option value="silicate">Silicate v1 (.slc)</option>
+          <option value="plain">Plain Text (.txt)</option>
         </select>
       </label>
       <div class="conv-range">
@@ -271,13 +281,11 @@ async function loadPack(file) {
     if (entry.dir || path.endsWith('pack.json')) return;
     if (!/\.(wav|mp3|ogg|flac)$/i.test(path)) return;
 
-    // Проверяем, в какой папке лежит файл
     if (/\/releases?\//i.test(path) || /_release_/i.test(path)) {
       releaseEntries.push(entry);
     } else if (/\/clicks?\//i.test(path) || /_click_/i.test(path)) {
       clickEntries.push(entry);
     } else {
-      // Если файлы лежат в корне без папок
       if (/release/i.test(path)) releaseEntries.push(entry);
       else clickEntries.push(entry);
     }
@@ -298,7 +306,6 @@ async function loadPack(file) {
   }
 
   if (!clickBufs.length) {
-    // На случай, если вообще ничего не нашли в папке Clicks, берем всё аудио
     for (const entry of Object.values(zip.files)) {
         if (!entry.dir && /\.(wav|mp3|ogg|flac)$/i.test(entry.name)) {
             try { clickBufs.push(await decodeEntry(entry)); } catch(e) {}
@@ -343,11 +350,11 @@ function updateRenderBtn() {
   document.getElementById('renderBtn').disabled = clicks.length === 0;
 }
 
-// Асинхронный рендер с прогрессом
 async function buildWavAsync(clickList, opts, onProgress) {
-  const renderList = opts.includeReleases
-    ? clickList
-    : clickList.filter(c => c.down !== false);
+  // Если includeReleases передан и равен false - отсекаем релизы. В остальных случаях берем всё.
+  const renderList = (opts.includeReleases === false)
+    ? clickList.filter(c => c.down !== false)
+    : clickList;
 
   if (!renderList.length) throw new Error('No clicks to render');
   let maxTime = 0;
@@ -375,7 +382,8 @@ async function buildWavAsync(clickList, opts, onProgress) {
   };
 
   const getSample = (isDown) => {
-    if (pack && !isDown && pack.releases && pack.releases.length) {
+    // Строгая проверка на false для отпусканий
+    if (pack && isDown === false && pack.releases && pack.releases.length) {
       return prep(pack.releases[Math.floor(Math.random() * pack.releases.length)]);
     }
     if (pack) {
@@ -594,6 +602,18 @@ function readGDRDouble(buffer, offset) {
 function readGDRInt32(buffer, offset) {
   const val = new DataView(buffer.buffer, buffer.byteOffset + offset, 4).getInt32(0, true);
   return { value: val, offset: offset + 4 };
+}
+
+function parseGDR1JSON(text) {
+  const data = JSON.parse(text);
+  if (!Array.isArray(data.inputs)) throw new Error("Invalid GDR1 JSON");
+  const tps = data.framerate || data.tps || 240;
+  return data.inputs.map(i => ({
+    tick: i.frame,
+    fps: tps,
+    button: i.btn === 2 || i.btn === 3 ? 2 : 1,
+    down: i.down === true
+  })).filter(c => c.button === 1);
 }
 
 function parseYBot(buffer) {
@@ -897,9 +917,12 @@ document.getElementById('convInput').addEventListener('change', async (e) => {
         if (data.inputs.length > 0 && data.inputs[0].holding !== undefined) {
           convRawClicks = parseEcho(buf);
           info.innerHTML = `<b>Echo (JSON)</b> · ${convRawClicks.length} clicks found.`;
+        } else if (data.inputs.length > 0 && data.inputs[0].frame !== undefined && data.inputs[0].btn !== undefined) {
+           convRawClicks = parseGDR1JSON(new TextDecoder().decode(buf));
+           info.innerHTML = `<b>GDR1 (JSON)</b> · ${convRawClicks.length} clicks found.`;
         } else {
           convRawGdr = data;
-          info.innerHTML = `<b>GDR JSON</b> · ${data.inputs.length} inputs loaded.`;
+          info.innerHTML = `<b>GDR JSON (xdBot)</b> · ${data.inputs.length} inputs loaded.`;
         }
       }
       else if (data.events && data.meta) {
@@ -949,7 +972,8 @@ document.getElementById('convUseBtn').addEventListener('click', () => {
   try {
     let finalClicks = [];
     if (convRawClicks) {
-      finalClicks = convRawClicks.map(c => ({ t: c.tick / c.fps, down: c.down }));
+      // Жесткое приведение к булеву типу
+      finalClicks = convRawClicks.map(c => ({ t: c.tick / c.fps, down: c.down === true }));
     } else if (convRawGdr) {
       const fps = convRawGdr.framerate || 240;
       finalClicks = convRawGdr.inputs.map(i => ({ t: i.frame / fps, down: i.down === true }));
@@ -1026,6 +1050,7 @@ document.getElementById('convBtn').addEventListener('click', () => {
   const fromFrame = document.getElementById('convStart').value !== '' ? Number(document.getElementById('convStart').value) : null;
   const toFrame = document.getElementById('convEnd').value !== '' ? Number(document.getElementById('convEnd').value) : null;
   const outFps = Number(document.getElementById('convOutFps').value) || 240;
+  const outFormat = document.getElementById('convOutFormat').value;
 
   try {
     let finalInputs = [], origCount = 0;
@@ -1037,7 +1062,6 @@ document.getElementById('convBtn').addEventListener('click', () => {
       finalInputs = convRawClicks.map(c => ({ frame: Math.round(c.tick / c.fps * outFps), button: c.button, down: c.down }));
     }
 
-    // Release (down:false) включён по умолчанию.
     if (downOnly) {
       finalInputs = finalInputs.filter(i => i.down === true);
     }
@@ -1078,19 +1102,89 @@ document.getElementById('convBtn').addEventListener('click', () => {
     const base = convFilename.replace(/\.[^/.]+$/, "");
     const lastFrameNum = finalInputs.length > 0 ? finalInputs[finalInputs.length - 1].frame : 0;
 
-    const out = {
-      author: "AwerClicks",
-      bot: { name: "xdBot", version: "v2.7-Nako" },
-      coins: 0,
-      description: "Converted by AwerClicks",
-      duration: lastFrameNum / outFps,
-      frameFixes: [],
-      inputs: finalInputs,
-      level: { id: 0, name: base || "Converted Macro" }
-    };
+    let blob, name;
 
-    const blob = new Blob([JSON.stringify(out, null, 2)], { type: 'application/json' });
-    const name = `${base || 'macro'}_converted.gdr.json`;
+    if (outFormat === 'gdr') {
+      const out = {
+        author: "AwerClicks",
+        description: "Converted by AwerClicks",
+        duration: lastFrameNum / outFps,
+        gameVersion: 2.206,
+        version: 1.0,
+        framerate: outFps,
+        seed: 0,
+        coins: 0,
+        ldm: false,
+        level: { id: 0, name: base || "Converted Macro" },
+        bot: { name: "xdBot", version: "v2.7-Nako" },
+        inputs: finalInputs.map(c => {
+           const i = { frame: c.frame, btn: c.player2 ? 2 : 1, down: c.down };
+           if (c.player2) i["2p"] = true;
+           return i;
+        })
+      };
+      blob = new Blob([JSON.stringify(out, null, 2)], { type: 'application/json' });
+      name = `${base || 'macro'}_converted.gdr.json`;
+    }
+    else if (outFormat === 'echo') {
+      const out = {
+        author: "AwerClicks",
+        description: "Converted by AwerClicks",
+        fps: outFps,
+        inputs: finalInputs.map(c => ({ frame: c.frame, holding: c.down, player_2: c.player2 || false }))
+      };
+      blob = new Blob([JSON.stringify(out, null, 2)], { type: 'application/json' });
+      name = `${base || 'macro'}_converted_echo.json`;
+    }
+    else if (outFormat === 'xdbot') {
+       const out = {
+         author: "AwerClicks",
+         bot: { name: "xdBot", version: "v2.7-Nako" },
+         coins: 0,
+         description: "Converted by AwerClicks",
+         duration: lastFrameNum / outFps,
+         frameFixes: [],
+         inputs: finalInputs,
+         level: { id: 0, name: base || "Converted Macro" }
+       };
+       blob = new Blob([JSON.stringify(out, null, 2)], { type: 'application/json' });
+       name = `${base || 'macro'}_converted_xdbot.gdr.json`;
+    }
+    else if (outFormat === 'silicate') {
+      // Silicate v1 (binary)
+      const numClicks = finalInputs.length;
+      const buffer = new ArrayBuffer(8 + 4 + numClicks * 4 + 8);
+      const view = new DataView(buffer);
+      
+      view.setFloat64(0, outFps, true); // tps
+      view.setUint32(8, numClicks, true); // length
+      
+      let off = 12;
+      for (const c of finalInputs) {
+         let state = 0;
+         state |= (c.frame << 4);
+         if (c.player2) state |= 0b1000;
+         state |= (1 << 1); // Jump
+         if (c.down) state |= 0b0001;
+         
+         view.setUint32(off, state, true);
+         off += 4;
+      }
+      
+      view.setBigUint64(off, BigInt(2137), true); // seed
+      
+      blob = new Blob([buffer], { type: 'application/octet-stream' });
+      name = `${base || 'macro'}_converted_slc1.slc`;
+    }
+    else if (outFormat === 'plain') {
+      let text = outFps + "\n";
+      for (const c of finalInputs) {
+        text += `${c.frame} ${c.down ? 1 : 0} ${c.player2 ? 2 : 1}\n`;
+      }
+      blob = new Blob([text], { type: 'text/plain' });
+      name = `${base || 'macro'}_converted.txt`;
+    }
+
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url; a.download = name; a.click();
@@ -1109,4 +1203,4 @@ document.getElementById('convBtn').addEventListener('click', () => {
 });
 </script>
 </body>
-  </html>
+</html>
