@@ -1,7 +1,27 @@
-[ 
- {
-   "name": "Viper 8K",
-   "author": "Unknown",
-   "path": "packs/unknown.viper-8k.packgen.zip"
- }
+[
+  {
+    "name": "Viper 8K",
+    "author": "Unknown",
+    "path": "packs/unknown.viper-8k.packgen.zip"
+  },
+  {
+    "name": "catkgaming - cats-say-o-device",
+    "author": "catkgaming",
+    "path": "packs/catkgaming.cats-say-o-device.packgen.zip"
+  },
+  {
+    "name": "doggie - new clicks 2026",
+    "author": "doggie",
+    "path": "packs/doggie.doggie-new-clicks-2026.packgen.zip"
+  },
+  {
+    "name": "kazagd - sayo",
+    "author": "kazagd",
+    "path": "packs/kazagd.kazagds-sayo.zip"
+  },
+  {
+    "name": "m4rk - vip v5",
+    "author": "m4rk",
+    "path": "packs/m4rk.m4rkvipverv5.packgen.zip"
+  }
 ]
