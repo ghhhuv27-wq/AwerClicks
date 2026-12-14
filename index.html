@@ -149,8 +149,8 @@
 
   <div class="pane" id="pane-converter">
     <h2>Converter</h2>
-    <p>Convert YBot, TCM, GDR2, Mega Hack, Echo, TASBot, XBot, ZBot or Silicate.</p>
-    <input type="file" id="convInput" accept=".json,.gdr.json,.ybot,.ybf,.bin,.tcm,.gdr,.gdr2,.txt">
+    <p>Convert YBot, TCM, GDR, Silicate, Echo, TASBot, XBot, ZBot, CML.</p>
+    <input type="file" id="convInput" accept=".json,.gdr.json,.ybot,.ybf,.bin,.tcm,.gdr,.gdr2,.txt,.cml">
     <div class="info" id="convInfo">No file loaded.</div>
 
     <div class="conv-opts" id="convOpts" style="display: none;">
@@ -839,6 +839,265 @@ function parseZBot(buffer) {
   return clicks;
 }
 
+// --- CML PARSER (v1-v7) ---
+async function parseCML(buffer) {
+  const CML_MAGIC = [0xd7, 0x8a, 0x3e, 0x91];
+  const CML_TEXT_MAGIC = [0x43, 0x4d, 0x4c, 0x00];
+  
+  let isEncoded = false;
+  if (buffer[0] === CML_MAGIC[0] && buffer[1] === CML_MAGIC[1] && buffer[2] === CML_MAGIC[2] && buffer[3] === CML_MAGIC[3]) {
+    isEncoded = true;
+  } else if (buffer[0] === CML_TEXT_MAGIC[0] && buffer[1] === CML_TEXT_MAGIC[1] && buffer[2] === CML_TEXT_MAGIC[2] && buffer[3] === CML_TEXT_MAGIC[3]) {
+    isEncoded = false;
+  } else {
+    throw new Error("Invalid CML magic");
+  }
+
+  let data = buffer.slice(4);
+  let pos = 0;
+
+  // ByteReader
+  const readU8 = () => {
+    if (pos >= data.length) throw new Error("Unexpected EOF reading CML byte");
+    return data[pos++];
+  };
+  const readBool = () => readU8() !== 0;
+  const readF32 = () => {
+    if (pos + 4 > data.length) throw new Error("Unexpected EOF reading CML f32");
+    const val = new DataView(data.buffer, data.byteOffset + pos, 4).getFloat32(0, true);
+    pos += 4;
+    return val;
+  };
+  const readVarU64 = () => {
+    let value = 0n; let shift = 0n;
+    while (true) {
+      if (shift > 63n) throw new Error("CML varint is too long");
+      const byte = readU8();
+      value |= BigInt(byte & 0x7f) << shift;
+      if ((byte & 0x80) === 0) return value;
+      shift += 7n;
+    }
+  };
+  const readVarI64 = () => {
+    const value = readVarU64();
+    return (value >> 1n) ^ (-(value & 1n));
+  };
+  const readLen = () => {
+    const val = readVarU64();
+    if (val > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("CML length too large");
+    return Number(val);
+  };
+  const stringKey = (index) => {
+    const val = (BigInt(index) * 0x3dn + 0xa7n + ((BigInt(index) >> 1n) * 0x11n)) & 0xffn;
+    return Number(val);
+  };
+  const readString = () => {
+    const len = readLen();
+    const end = pos + len;
+    if (end > data.length) throw new Error("Unexpected EOF reading CML string");
+    const bytes = data.slice(pos, end);
+    pos = end;
+    if (isEncoded) {
+      for (let i = 0; i < bytes.length; i++) {
+        bytes[i] ^= stringKey(i);
+      }
+    }
+    return new TextDecoder().decode(bytes);
+  };
+
+  const version = Number(readVarU64());
+  if (!((version >= 1 && version <= 3) || (version >= 5 && version <= 7))) {
+    throw new Error(`Unsupported CML version ${version}`);
+  }
+
+  // Для v5-v7 — gzip
+  if (version >= 5 && version <= 7) {
+    const decompressedSize = Number(readVarU64());
+    const gzipData = data.slice(pos);
+    
+    const ds = new DecompressionStream('gzip');
+    const writer = ds.writable.getWriter();
+    writer.write(gzipData);
+    writer.close();
+    
+    const decompressed = new Uint8Array(await new Response(ds.readable).arrayBuffer());
+    
+    if (version === 7) {
+      return parseCMLv7(decompressed, isEncoded);
+    }
+    
+    data = decompressed;
+    pos = 0;
+  }
+
+  // Чтение метаданных (v1-v6)
+  const author = readString();
+  const description = readString();
+  const accuracy = readF32();
+  const duration = readF32();
+  const speedhack = readF32();
+  const fps = readF32();
+  
+  const unknownA = readVarI64();
+  const unknownB = readVarI64();
+  const unknownFlag = readBool();
+  let lastFrame = Number(readVarI64());
+  const botName = readString();
+  const botVersion = readString();
+  const seed = Number(readVarU64());
+  const macroName = readString();
+
+  const clicks = [];
+  const inputCount = readLen();
+  let frame = 0;
+  for (let i = 0; i < inputCount; i++) {
+    frame += Number(readVarI64());
+    if (frame < 0) throw new Error("CML input frame became negative");
+    const flags = readU8();
+    const buttonIdx = (flags >> 2) & 0x0f;
+    const player = (flags & 0x02) !== 0 ? 2 : 1;
+    const down = (flags & 0x01) !== 0;
+
+    let actualFrame = frame;
+    if (version >= 5 && version <= 6) {
+      actualFrame = Math.floor(frame / 1_000_000);
+    }
+    
+    clicks.push({
+      tick: actualFrame,
+      fps: fps,
+      button: player,
+      down: down
+    });
+  }
+
+  return clicks;
+}
+
+// --- v7 Parser (BitReader) ---
+function parseCMLv7(decompressedData, isEncoded) {
+  const CML_V7_SUBTICK_SCALE = 1000000;
+  let pos = 0;
+  let bitBuf = 0;
+  let bitsLeft = 0;
+
+  const readBit = () => {
+    if (bitsLeft === 0) {
+      if (pos >= decompressedData.length) throw new Error("Unexpected EOF reading CML v7 bit");
+      bitBuf = decompressedData[pos++];
+      bitsLeft = 8;
+    }
+    bitsLeft--;
+    return ((bitBuf >> bitsLeft) & 1) === 1;
+  };
+
+  const readBits = (count) => {
+    let value = 0n;
+    for (let i = 0; i < count; i++) {
+      value = (value << 1n) | (readBit() ? 1n : 0n);
+    }
+    return value;
+  };
+
+  const readByte = () => Number(readBits(8));
+  const readF32 = () => {
+    const val = Number(readBits(32));
+    const buf = new ArrayBuffer(4);
+    new DataView(buf).setUint32(0, val, false);
+    return new DataView(buf).getFloat32(0, false);
+  };
+
+  const readVarU64 = () => {
+    let value = 0n; let shift = 0n;
+    while (true) {
+      const cont = readBit();
+      const chunk = readBits(7);
+      value |= chunk << shift;
+      shift += 7n;
+      if (!cont) return value;
+      if (shift >= 64n) throw new Error("CML v7 varint is too long");
+    }
+  };
+
+  const readVarI64 = () => {
+    const value = readVarU64();
+    return (value >> 1n) ^ (-(value & 1n));
+  };
+
+  const readLen = () => {
+    const val = readVarU64();
+    if (val > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("CML v7 length too large");
+    return Number(val);
+  };
+
+  const stringKey = (index) => {
+    const val = (BigInt(index) * 0x3dn + 0xa7n + ((BigInt(index) >> 1n) * 0x11n)) & 0xffn;
+    return Number(val);
+  };
+
+  const readString = () => {
+    const len = readLen();
+    const bytes = [];
+    for (let i = 0; i < len; i++) {
+      let byte = readByte();
+      if (isEncoded) byte ^= stringKey(i);
+      bytes.push(byte);
+    }
+    return new TextDecoder().decode(new Uint8Array(bytes));
+  };
+
+  const splitSubtick = (subtick) => {
+    const s = Math.max(0, subtick);
+    return {
+      frame: Math.floor(s / CML_V7_SUBTICK_SCALE)
+    };
+  };
+
+  // Читаем метаданные
+  const author = readString();
+  const description = readString();
+  const unknownF1 = readF32();
+  const unknownF2 = readF32();
+  const unknownF3 = readF32();
+  const fps = readF32();
+  
+  const unknownA = readVarI64();
+  const unknownB = readVarI64();
+  const unknownFlag = readBit();
+  let lastFrame = Number(readVarI64());
+  const botName = readString();
+  const botVersion = readString();
+  const seed = Number(readVarU64());
+  const macroName = readString();
+
+  const clicks = [];
+  const inputCount = readLen();
+  let subtick = 0n;
+  for (let i = 0; i < inputCount; i++) {
+    let delta;
+    if (readBit()) {
+      delta = BigInt(CML_V7_SUBTICK_SCALE);
+    } else {
+      delta = readVarI64();
+    }
+    subtick += delta;
+    const { frame } = splitSubtick(Number(subtick));
+    const flags = readByte();
+    const buttonIdx = (flags >> 2) & 0x0f;
+    const player = (flags & 0x02) !== 0 ? 2 : 1;
+    const down = (flags & 0x01) !== 0;
+
+    clicks.push({
+      tick: frame,
+      fps: fps,
+      button: player,
+      down: down
+    });
+  }
+
+  return clicks;
+}
+
 function updateConvUI() {
   const hasData = convRawGdr || (convRawClicks && convRawClicks.length > 0);
   document.getElementById('convBtn').disabled = !hasData;
@@ -860,7 +1119,12 @@ document.getElementById('convInput').addEventListener('change', async (e) => {
     const textStart = new TextDecoder().decode(buf.slice(0, 20)).trim();
     const isJson = textStart.startsWith('{') || textStart.startsWith('[');
 
-    if (/\.gdr$/i.test(f.name) || /\.gdr2$/i.test(f.name) || (buf[0] === 0x47 && buf[1] === 0x44 && buf[2] === 0x52)) {
+    if (/\.cml$/i.test(f.name) || (buf[0] === 0xd7 && buf[1] === 0x8a && buf[2] === 0x3e && buf[3] === 0x91) || (buf[0] === 0x43 && buf[1] === 0x4d && buf[2] === 0x4c)) {
+      convRawClicks = await parseCML(buf);
+      info.innerHTML = `<b>xdBot CML</b> · ${convRawClicks.length} clicks found.`;
+      if (convRawClicks.length > 0) document.getElementById('convOutFps').value = Math.round(convRawClicks[0].fps || 240);
+    }
+    else if (/\.gdr$/i.test(f.name) || /\.gdr2$/i.test(f.name) || (buf[0] === 0x47 && buf[1] === 0x44 && buf[2] === 0x52)) {
       convRawClicks = parseGDR(buf);
       info.innerHTML = `<b>GDR2 (Binary)</b> · ${convRawClicks.length} clicks found.`;
       if (convRawClicks.length > 0) document.getElementById('convOutFps').value = Math.round(convRawClicks[0].fps || 240);
@@ -1025,8 +1289,6 @@ document.getElementById('convBtn').addEventListener('click', () => {
       finalInputs = convRawClicks.map(c => ({ frame: Math.round(c.tick / c.fps * outFps), button: c.button, down: c.down }));
     }
 
-    // Чекбокс удален, теперь всегда оставляем и клики, и релизы.
-    // Но если фильтр по кнопкам включен, применяем его.
     if (btnFilter !== 'all') finalInputs = finalInputs.filter(i => i.button === Number(btnFilter));
     if (fromFrame !== null) finalInputs = finalInputs.filter(i => Number(i.frame) >= fromFrame);
     if (toFrame !== null) finalInputs = finalInputs.filter(i => Number(i.frame) <= toFrame);
@@ -1039,8 +1301,9 @@ document.getElementById('convBtn').addEventListener('click', () => {
     }
     finalInputs.sort((a, b) => (Number(a.frame) - Number(b.frame)) || ((a.button ?? 0) - (b.button ?? 0)));
 
-    // Убираем пустые данные
-    if (finalInputs.length === 0) throw new Error("No inputs after filtering");
+    const firstDownIndex = finalInputs.findIndex(i => i.down === true);
+    if (firstDownIndex > 0) finalInputs = finalInputs.slice(firstDownIndex);
+    if (finalInputs.length === 0) throw new Error("No down:true clicks after filtering");
 
     const seenFrames = new Set();
     const uniqueClicks = [];
