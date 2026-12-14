@@ -23,5 +23,35 @@
     "name": "m4rk - vip v5",
     "author": "m4rk",
     "path": "packs/m4rk.zip"
+  },
+  {
+    "name": "bitah - sayodevice o3c-v2",
+    "author": "bitah",
+    "path": "packs/bitah.zip"
+  },
+  {
+    "name": "catkgaming - cats-sayo-v2",
+    "author": "catkgaming",
+    "path": "packs/catkgaming_v2.zip"
+  },
+  {
+    "name": "neiro - clicks",
+    "author": "neiro",
+    "path": "packs/neiro.zip"
+  },
+  {
+    "name": "nexusgd - pack",
+    "author": "nexusgd",
+    "path": "packs/nexusgd.zip"
+  },
+  {
+    "name": "nywalll - akko-keyboard",
+    "author": "nywalll",
+    "path": "packs/nywalll.zip"
+  },
+  {
+    "name": "platten - sayodevice jade-switches",
+    "author": "platten",
+    "path": "packs/platten.zip"
   }
 ]
