@@ -351,10 +351,8 @@ function updateRenderBtn() {
 }
 
 async function buildWavAsync(clickList, opts, onProgress) {
-  // Если includeReleases передан и равен false - отсекаем релизы. В остальных случаях берем всё.
-  const renderList = (opts.includeReleases === false)
-    ? clickList.filter(c => c.down !== false)
-    : clickList;
+  // Принудительно рендерим всё, включая релизы
+  const renderList = clickList;
 
   if (!renderList.length) throw new Error('No clicks to render');
   let maxTime = 0;
@@ -382,7 +380,7 @@ async function buildWavAsync(clickList, opts, onProgress) {
   };
 
   const getSample = (isDown) => {
-    // Строгая проверка на false для отпусканий
+    // Если это отпускание (down: false) и есть звуки релизов, берем их
     if (pack && isDown === false && pack.releases && pack.releases.length) {
       return prep(pack.releases[Math.floor(Math.random() * pack.releases.length)]);
     }
@@ -972,7 +970,6 @@ document.getElementById('convUseBtn').addEventListener('click', () => {
   try {
     let finalClicks = [];
     if (convRawClicks) {
-      // Жесткое приведение к булеву типу
       finalClicks = convRawClicks.map(c => ({ t: c.tick / c.fps, down: c.down === true }));
     } else if (convRawGdr) {
       const fps = convRawGdr.framerate || 240;
@@ -1203,4 +1200,4 @@ document.getElementById('convBtn').addEventListener('click', () => {
 });
 </script>
 </body>
-</html>
+  </html>
