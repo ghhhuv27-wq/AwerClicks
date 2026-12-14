@@ -189,7 +189,8 @@
 
 <script>
 const SR = 44100;
-const MAX_DURATION_SEC = 600;
+// 1000 часов = 3 600 000 секунд
+const MAX_DURATION_SEC = 3600000;
 
 let clicks = []; // массив { t: секунды, down: bool }
 let pack = null;
@@ -341,7 +342,16 @@ async function buildWavAsync(clickList, opts, onProgress) {
   let maxTime = 0;
   for (let i = 0; i < renderList.length; i++) if (renderList[i].t > maxTime) maxTime = renderList[i].t;
   
-  let duration = maxTime + 0.5;
+  // Запас времени = длительность самого длинного звука в паке + 0.1 сек
+  let maxSoundDuration = 0;
+  if (pack) {
+    for (const buf of pack.clicks) maxSoundDuration = Math.max(maxSoundDuration, buf.duration);
+    for (const buf of pack.releases) maxSoundDuration = Math.max(maxSoundDuration, buf.duration);
+  } else if (singleAudio) {
+    maxSoundDuration = singleAudio.duration;
+  }
+  
+  let duration = maxTime + maxSoundDuration + 0.1;
   if (duration > MAX_DURATION_SEC) duration = MAX_DURATION_SEC;
   const total = Math.ceil(duration * SR);
   const samples = new Float32Array(total);
@@ -856,7 +866,6 @@ async function parseCML(buffer) {
   let data = buffer.slice(4);
   let pos = 0;
 
-  // ByteReader
   const readU8 = () => {
     if (pos >= data.length) throw new Error("Unexpected EOF reading CML byte");
     return data[pos++];
@@ -910,7 +919,6 @@ async function parseCML(buffer) {
     throw new Error(`Unsupported CML version ${version}`);
   }
 
-  // Для v5-v7 — gzip
   if (version >= 5 && version <= 7) {
     const decompressedSize = Number(readVarU64());
     const gzipData = data.slice(pos);
@@ -930,7 +938,6 @@ async function parseCML(buffer) {
     pos = 0;
   }
 
-  // Чтение метаданных (v1-v6)
   const author = readString();
   const description = readString();
   const accuracy = readF32();
@@ -1053,7 +1060,6 @@ function parseCMLv7(decompressedData, isEncoded) {
     };
   };
 
-  // Читаем метаданные
   const author = readString();
   const description = readString();
   const unknownF1 = readF32();
